@@ -9,10 +9,44 @@
   const SOURCE_TAG_PREFIX = "出自EFOA題庫第";
   const OPTION_KEYS = ["A", "B", "C", "D"];
 
-  const ALL_QUESTIONS = Array.isArray(window["QUIZ_QUESTIONS"]) ? window["QUIZ_QUESTIONS"] : [];
+  const ALL_UNIT_KEY = "全部範圍";
+  const ALL_QUESTIONS = Array.isArray(window.QUIZ_QUESTIONS) ? window.QUIZ_QUESTIONS : [];
+
+  // 自動依據題庫內 section 順序建立分科清單（EFOA：財務報表分析、貨幣銀行學、會計學、經濟學）
+  const SUBJECT_UNITS = [];
+  ALL_QUESTIONS.forEach((q) => {
+    if (q.section && !SUBJECT_UNITS.includes(q.section)) {
+      SUBJECT_UNITS.push(q.section);
+    }
+  });
+
+  // 5 個測驗單元定義（財務報表分析、貨幣銀行學、會計學、經濟學、全部範圍）
+  const UNITS = [
+    ...SUBJECT_UNITS.map((sec) => {
+      const count = ALL_QUESTIONS.filter((q) => q.section === sec).length;
+      return {
+        key: sec,
+        label: sec,
+        isAll: false,
+        poolCount: count,
+        hint: `從「${sec}」${count} 題題庫中隨機抽出 ${QUIZ_SIZE} 題（每題 ${POINTS_PER_QUESTION} 分・總分 ${QUIZ_SIZE * POINTS_PER_QUESTION} 分）`,
+        cardDesc: `精選「${sec}」單元共 ${count} 題，每次隨機抽出 ${QUIZ_SIZE} 題單選題進行測驗，每題 ${POINTS_PER_QUESTION} 分、滿分 ${QUIZ_SIZE * POINTS_PER_QUESTION} 分。`,
+      };
+    }),
+    {
+      key: ALL_UNIT_KEY,
+      label: ALL_UNIT_KEY,
+      isAll: true,
+      poolCount: ALL_QUESTIONS.length,
+      hint: `四大單元（${SUBJECT_UNITS.join("、")}）每單元最少 2 題、最多 3 題，共 ${QUIZ_SIZE} 題（每題 ${POINTS_PER_QUESTION} 分・總分 ${QUIZ_SIZE * POINTS_PER_QUESTION} 分）`,
+      cardDesc: `跨科綜合實戰！涵蓋${SUBJECT_UNITS.join("、")}四大單元，每個單元最少出 2 題、最多出 3 題，共 ${QUIZ_SIZE} 題隨機混合測驗（每題 ${POINTS_PER_QUESTION} 分、滿分 ${QUIZ_SIZE * POINTS_PER_QUESTION} 分）。`,
+    },
+  ];
 
   const state = {
-    view: "home",
+    view: "home", // home | quiz-menu | quiz | result | history | history-detail
+    selectedUnit: ALL_UNIT_KEY,
+    currentUnit: ALL_UNIT_KEY,
     quizQuestions: [],
     userAnswers: {},
     quizStartedAt: null,
@@ -33,6 +67,15 @@
       .replace(/>/g, "&gt;")
       .replace(/"/g, "&quot;")
       .replace(/'/g, "&#39;");
+  }
+
+  function shuffleArray(arr) {
+    const copy = arr.slice();
+    for (let i = copy.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [copy[i], copy[j]] = [copy[j], copy[i]];
+    }
+    return copy;
   }
 
   function formatDuration(totalSec) {
@@ -58,6 +101,24 @@
     return `${escapeHtml(questionText)}<span class="question-source-tag">(${escapeHtml(SOURCE_TAG_PREFIX)}${escapeHtml(sourceId)}題${secPart})</span>`;
   }
 
+  function getUnitConfig(unitKey) {
+    return UNITS.find((u) => u.key === unitKey) || UNITS[UNITS.length - 1];
+  }
+
+  function getUnitDistributionText(items) {
+    if (!Array.isArray(items) || SUBJECT_UNITS.length === 0) return "";
+    const counts = {};
+    SUBJECT_UNITS.forEach((sec) => {
+      counts[sec] = 0;
+    });
+    items.forEach((it) => {
+      if (it.section && Object.prototype.hasOwnProperty.call(counts, it.section)) {
+        counts[it.section] += 1;
+      }
+    });
+    return SUBJECT_UNITS.map((sec) => `${sec} ${counts[sec]} 題`).join("・");
+  }
+
   function getScoreTier(score) {
     const totalScore = QUIZ_SIZE * POINTS_PER_QUESTION;
     if (score >= Math.round(totalScore * 0.9)) {
@@ -67,7 +128,7 @@
         title: score === totalScore ? `太棒了！滿分 ${totalScore} 分完美過關！` : "表現非常優秀！穩健掌握核心觀念",
         desc:
           score === totalScore
-            ? `本次 ${QUIZ_SIZE} 題全數答對，實力已經非常扎實，可以繼續挑戰下一輪！`
+            ? `本次 ${QUIZ_SIZE} 題全數答對，實力已經非常扎實，可以繼續挑戰下一輪或其他單元！`
             : "距離滿分只差一點點，複習下方的錯題解答就能更上一層樓。",
       };
     }
@@ -87,6 +148,37 @@
     };
   }
 
+  // ==================== Balanced Random Question Picker ====================
+  function pickQuestionsForUnit(unitKey) {
+    // 單一單元：從該單元題庫隨機抽取 10 題
+    if (unitKey !== ALL_UNIT_KEY && SUBJECT_UNITS.includes(unitKey)) {
+      const pool = ALL_QUESTIONS.filter((q) => q.section === unitKey);
+      return shuffleArray(pool).slice(0, Math.min(QUIZ_SIZE, pool.length));
+    }
+
+    // 全部範圍：4 個單元每單元最少 2 題、最多 3 題，共 10 題（即隨機挑 2 個單元各 3 題、另 2 個單元各 2 題）
+    if (SUBJECT_UNITS.length > 0) {
+      const numSections = SUBJECT_UNITS.length;
+      const baseQuota = Math.floor(QUIZ_SIZE / numSections); // 4 科 -> floor(10/4) = 2
+      const remainder = QUIZ_SIZE % numSections; // 4 科 -> 10 % 4 = 2（隨機 2 科加 1 題變 3 題）
+      const shuffledSections = shuffleArray(SUBJECT_UNITS);
+
+      const picked = [];
+      shuffledSections.forEach((sec, idx) => {
+        const quota = baseQuota + (idx < remainder ? 1 : 0);
+        const secPool = ALL_QUESTIONS.filter((q) => q.section === sec);
+        picked.push(...shuffleArray(secPool).slice(0, Math.min(quota, secPool.length)));
+      });
+      return shuffleArray(picked);
+    }
+
+    return shuffleArray(ALL_QUESTIONS).slice(0, Math.min(QUIZ_SIZE, ALL_QUESTIONS.length));
+  }
+
+  // Expose helper for automated verification if needed
+  window.__EFOA_PICK_QUESTIONS__ = pickQuestionsForUnit;
+
+  // ==================== LocalStorage ====================
   function loadHistory() {
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
@@ -132,6 +224,7 @@
     showToast("已清除所有歷史紀錄。");
   }
 
+  // ==================== Toast & Modal ====================
   function showToast(message, durationMs = 3600) {
     const el = $("toast");
     el.textContent = message;
@@ -165,6 +258,7 @@
     $("modal-backdrop").hidden = true;
   }
 
+  // ==================== View Switching ====================
   function setView(viewName) {
     state.view = viewName;
     document.querySelectorAll(".view").forEach((sec) => {
@@ -172,7 +266,7 @@
     });
 
     const activeNav =
-      viewName === "result"
+      viewName === "result" || viewName === "quiz-menu"
         ? "quiz"
         : viewName === "history-detail"
           ? "history"
@@ -212,6 +306,7 @@
     });
   }
 
+  // ==================== Timer ====================
   function startTimer() {
     stopTimer();
     state.elapsedSeconds = 0;
@@ -229,29 +324,97 @@
     }
   }
 
-  function pickRandomQuestions(count) {
-    const pool = ALL_QUESTIONS.slice();
-    for (let i = pool.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1));
-      [pool[i], pool[j]] = [pool[j], pool[i]];
-    }
-    return pool.slice(0, Math.min(count, pool.length));
+  // ==================== Unit Selection UI ====================
+  function renderHomeUnitSelector() {
+    const pillsEl = $("home-unit-pills");
+    pillsEl.innerHTML = "";
+
+    // 呈現順序：財務報表分析、貨幣銀行學、會計學、經濟學、全部範圍
+    UNITS.forEach((u) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = `unit-pill${u.key === state.selectedUnit ? " selected" : ""}`;
+      btn.setAttribute("role", "radio");
+      btn.setAttribute("aria-checked", u.key === state.selectedUnit ? "true" : "false");
+      btn.dataset.unit = u.key;
+      btn.textContent = u.label;
+      btn.addEventListener("click", () => {
+        state.selectedUnit = u.key;
+        renderHomeUnitSelector();
+      });
+      pillsEl.appendChild(btn);
+    });
+
+    const cfg = getUnitConfig(state.selectedUnit);
+    $("home-unit-hint").textContent = cfg.hint;
+    $("btn-start-quiz-home").textContent = `開始「${cfg.label}」牛刀小試`;
   }
 
-  function startNewQuiz() {
-    if (ALL_QUESTIONS.length < QUIZ_SIZE) {
-      showToast("題庫載入異常，請重新整理頁面。");
+  function renderQuizMenuView() {
+    const gridEl = $("unit-cards-grid");
+    gridEl.innerHTML = "";
+
+    // 全部範圍放在最上方全寬顯眼卡片，下方為四大科目卡片（2x2 排列）
+    const orderedUnits = [
+      ...UNITS.filter((u) => u.isAll),
+      ...UNITS.filter((u) => !u.isAll),
+    ];
+
+    orderedUnits.forEach((u) => {
+      const card = document.createElement("article");
+      card.className = `unit-card${u.isAll ? " unit-card-all" : ""}`;
+      card.innerHTML = `
+        <div class="unit-card-top">
+          <h2>${escapeHtml(u.label)}</h2>
+          <span class="unit-count-tag">${u.isAll ? `共 ${u.poolCount} 題・各科 2～3 題` : `題庫 ${u.poolCount} 題・抽 ${QUIZ_SIZE} 題`}</span>
+        </div>
+        <p>${escapeHtml(u.cardDesc)}</p>
+        <div>
+          <button type="button" class="btn ${u.isAll ? "btn-primary" : "btn-outline"}" data-start-unit="${escapeHtml(u.key)}">
+            開始「${escapeHtml(u.label)}」測驗
+          </button>
+        </div>
+      `;
+      card.querySelector("[data-start-unit]").addEventListener("click", () => {
+        startNewQuiz(u.key);
+      });
+      gridEl.appendChild(card);
+    });
+  }
+
+  function openQuizMenu() {
+    renderQuizMenuView();
+    setView("quiz-menu");
+  }
+
+  // ==================== Quiz Logic ====================
+  function startNewQuiz(unitKey) {
+    const targetUnit = unitKey || state.selectedUnit || ALL_UNIT_KEY;
+    state.selectedUnit = targetUnit;
+    state.currentUnit = targetUnit;
+
+    const picked = pickQuestionsForUnit(targetUnit);
+    if (picked.length < QUIZ_SIZE) {
+      showToast("題庫題數不足或載入異常，請重新整理頁面。");
       return;
     }
-    state.quizQuestions = pickRandomQuestions(QUIZ_SIZE);
+
+    state.quizQuestions = picked;
     state.userAnswers = {};
     state.quizStartedAt = new Date().toISOString();
+    renderHomeUnitSelector();
     renderQuizView();
     setView("quiz");
     startTimer();
   }
 
   function renderQuizView() {
+    const cfg = getUnitConfig(state.currentUnit);
+    $("quiz-unit-badge").textContent = `單元：${cfg.label}`;
+    $("quiz-subheading").textContent = cfg.isAll
+      ? `共 ${QUIZ_SIZE} 題單選題（四大單元各 2～3 題）・每題 ${POINTS_PER_QUESTION} 分・總分 ${QUIZ_SIZE * POINTS_PER_QUESTION} 分`
+      : `「${cfg.label}」單科測驗・共 ${QUIZ_SIZE} 題・每題 ${POINTS_PER_QUESTION} 分・總分 ${QUIZ_SIZE * POINTS_PER_QUESTION} 分`;
+
     const formEl = $("quiz-form");
     const pillsEl = $("quiz-question-pills");
     formEl.innerHTML = "";
@@ -411,6 +574,7 @@
     const record = {
       id: `quiz_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
       attemptNumber,
+      unit: state.currentUnit,
       timestamp: new Date().toISOString(),
       durationSeconds: state.elapsedSeconds,
       score,
@@ -426,18 +590,25 @@
     renderResultView(record);
     setView("result");
     showToast(
-      `測驗完成！本次得分 ${score} 分（答對 ${correctCount} 題、答錯 ${wrongCount} 題），已自動存入歷史紀錄。`,
+      `「${record.unit}」測驗完成！本次得分 ${score} 分（答對 ${correctCount} 題、答錯 ${wrongCount} 題），已自動存入歷史紀錄。`,
       5000
     );
   }
 
+  // ==================== Review Rendering ====================
   function renderScoreBanner(containerEl, record, isHistoryDetail) {
     const tier = getScoreTier(record.score);
+    const unitLabel = record.unit || ALL_UNIT_KEY;
     const headingTag = isHistoryDetail ? "h2" : "h1";
     const headingId = isHistoryDetail ? "history-detail-title" : "result-title";
     const subtitlePrefix = isHistoryDetail
-      ? `第 ${record.attemptNumber} 次測驗（${formatDateTime(record.timestamp)}）`
-      : "本次牛刀小試測驗完成！結果已自動儲存至歷史紀錄";
+      ? `第 ${record.attemptNumber} 次測驗・單元：${unitLabel}（${formatDateTime(record.timestamp)}）`
+      : `單元：${unitLabel}・結果已自動儲存至歷史紀錄`;
+
+    const distText = unitLabel === ALL_UNIT_KEY ? getUnitDistributionText(record.items) : "";
+    const distChipHtml = distText
+      ? `<span class="score-metric-chip">出題分布：${escapeHtml(distText)}</span>`
+      : "";
 
     containerEl.className = `score-banner ${tier.tierClass}`;
     containerEl.innerHTML = `
@@ -446,9 +617,11 @@
         <${headingTag} id="${headingId}">${escapeHtml(tier.title)}</${headingTag}>
         <p class="score-desc">${escapeHtml(tier.desc)}</p>
         <div class="score-metrics">
+          <span class="score-metric-chip">測驗單元：${escapeHtml(unitLabel)}</span>
           <span class="score-metric-chip">答對：${record.correctCount} 題（+${record.score} 分）</span>
           <span class="score-metric-chip">答錯：${record.wrongCount} 題</span>
           <span class="score-metric-chip">用時：${formatDuration(record.durationSeconds)}</span>
+          ${distChipHtml}
         </div>
       </div>
       <div class="score-dial" aria-label="本次得分 ${record.score} 分，滿分 ${record.totalScore} 分">
@@ -542,7 +715,7 @@
       listEl.innerHTML = `
         <div class="perfect-card">
           <strong>太厲害了！本次測驗全數答對，沒有任何錯題！</strong>
-          <span>你已經順利掌握這 ${QUIZ_SIZE} 道 ${escapeHtml(BANK_SHORT_NAME)} 題庫重點。</span>
+          <span>你已經順利掌握這 ${QUIZ_SIZE} 道 ${escapeHtml(BANK_SHORT_NAME)} 重點。</span>
         </div>
       `;
       return;
@@ -556,6 +729,7 @@
     renderWrongSection($("result-wrong-list"), $("result-wrong-badge"), record);
     renderResultAllList(record, state.resultFilter);
     updateFilterTabButtons();
+    $("btn-retry-quiz").textContent = `重新測試（${record.unit || ALL_UNIT_KEY}）`;
   }
 
   function renderResultAllList(record, filter) {
@@ -582,6 +756,7 @@
     });
   }
 
+  // ==================== Home & History Views ====================
   function updateNavBadge() {
     $("nav-history-count").textContent = String(loadHistory().length);
   }
@@ -627,12 +802,12 @@
       listEl.innerHTML = `
         <div class="empty-state">
           <h3>目前還沒有歷史測驗紀錄</h3>
-          <p>開始你的第一次「牛刀小試」，送出後系統就會自動幫你記下分數與錯題！</p>
-          <button type="button" class="btn btn-primary btn-lg" id="btn-empty-start-quiz">立即開始牛刀小試</button>
+          <p>挑選任一個測驗單元進行「牛刀小試」，送出後系統就會自動幫你記下分數與錯題！</p>
+          <button type="button" class="btn btn-primary btn-lg" id="btn-empty-start-quiz">選擇單元開始牛刀小試</button>
         </div>
       `;
       const emptyBtn = $("btn-empty-start-quiz");
-      if (emptyBtn) emptyBtn.addEventListener("click", startNewQuiz);
+      if (emptyBtn) emptyBtn.addEventListener("click", openQuizMenu);
       return;
     }
 
@@ -665,6 +840,7 @@
     listEl.innerHTML = history
       .map((rec) => {
         const tier = getScoreTier(rec.score);
+        const unitLabel = rec.unit || ALL_UNIT_KEY;
         return `
           <article class="history-item">
             <div class="history-item-left">
@@ -673,7 +849,10 @@
                 <span>分</span>
               </div>
               <div class="history-info">
-                <h3>第 ${rec.attemptNumber} 次牛刀小試</h3>
+                <div class="history-title-row">
+                  <h3>第 ${rec.attemptNumber} 次牛刀小試</h3>
+                  <span class="unit-badge">${escapeHtml(unitLabel)}</span>
+                </div>
                 <div class="history-meta">
                   <span>測驗時間：${escapeHtml(formatDateTime(rec.timestamp))}</span>
                   <span>答對 ${rec.correctCount} 題・答錯 ${rec.wrongCount} 題</span>
@@ -720,13 +899,16 @@
       return;
     }
     state.viewingHistoryId = recordId;
-    $("history-detail-meta").textContent = `第 ${record.attemptNumber} 次測驗・${formatDateTime(record.timestamp)}`;
+    const unitLabel = record.unit || ALL_UNIT_KEY;
+    $("history-detail-meta").textContent = `第 ${record.attemptNumber} 次測驗・${unitLabel}・${formatDateTime(record.timestamp)}`;
     renderScoreBanner($("history-detail-banner"), record, true);
     renderWrongSection($("history-detail-wrong-list"), $("history-detail-wrong-badge"), record);
     $("history-detail-all-list").innerHTML = record.items.map((it) => buildReviewCardHtml(it, false)).join("");
+    $("btn-detail-retry").textContent = `重新測試（${unitLabel}）`;
     setView("history-detail");
   }
 
+  // ==================== Events ====================
   function bindEvents() {
     $("btn-brand-home").addEventListener("click", () => {
       confirmLeaveQuiz(() => {
@@ -743,8 +925,10 @@
     });
 
     $("nav-quiz").addEventListener("click", () => {
-      if (state.view === "quiz") return;
-      startNewQuiz();
+      if (state.view === "quiz-menu") return;
+      confirmLeaveQuiz(() => {
+        openQuizMenu();
+      });
     });
 
     $("nav-history").addEventListener("click", () => {
@@ -754,10 +938,21 @@
       });
     });
 
-    $("btn-start-quiz-home").addEventListener("click", startNewQuiz);
+    $("btn-start-quiz-home").addEventListener("click", () => startNewQuiz(state.selectedUnit));
     $("btn-open-history-home").addEventListener("click", () => {
       renderHistoryView();
       setView("history");
+    });
+
+    $("btn-menu-back-home").addEventListener("click", () => {
+      renderHomeHistorySummary();
+      setView("home");
+    });
+
+    $("btn-switch-unit-quiz").addEventListener("click", () => {
+      confirmLeaveQuiz(() => {
+        openQuizMenu();
+      });
     });
 
     $("btn-quit-quiz").addEventListener("click", () => {
@@ -778,13 +973,17 @@
       });
     });
 
-    $("btn-retry-quiz").addEventListener("click", startNewQuiz);
+    $("btn-retry-quiz").addEventListener("click", () => {
+      const unit = state.currentResult ? state.currentResult.unit || ALL_UNIT_KEY : state.currentUnit;
+      startNewQuiz(unit);
+    });
+    $("btn-result-switch-unit").addEventListener("click", openQuizMenu);
     $("btn-leave-result").addEventListener("click", () => {
       renderHomeHistorySummary();
       setView("home");
     });
 
-    $("btn-history-new-quiz").addEventListener("click", startNewQuiz);
+    $("btn-history-new-quiz").addEventListener("click", openQuizMenu);
     $("btn-clear-history").addEventListener("click", () => {
       openModal({
         title: "確定要清除全部歷史紀錄嗎？",
@@ -808,7 +1007,11 @@
       renderHistoryView();
       setView("history");
     });
-    $("btn-detail-retry").addEventListener("click", startNewQuiz);
+    $("btn-detail-switch-unit").addEventListener("click", openQuizMenu);
+    $("btn-detail-retry").addEventListener("click", () => {
+      const rec = loadHistory().find((item) => item.id === state.viewingHistoryId);
+      startNewQuiz(rec && rec.unit ? rec.unit : ALL_UNIT_KEY);
+    });
 
     $("modal-backdrop").addEventListener("click", (e) => {
       if (e.target === $("modal-backdrop")) closeModal();
@@ -819,7 +1022,11 @@
   }
 
   function init() {
-    $("home-total-questions").textContent = `${ALL_QUESTIONS.length} 題`;
+    $("home-total-questions").textContent =
+      SUBJECT_UNITS.length > 0
+        ? `${ALL_QUESTIONS.length} 題（${SUBJECT_UNITS.length} 科 × ${Math.round(ALL_QUESTIONS.length / SUBJECT_UNITS.length)} 題）`
+        : `${ALL_QUESTIONS.length} 題`;
+    renderHomeUnitSelector();
     updateNavBadge();
     renderHomeHistorySummary();
     bindEvents();
